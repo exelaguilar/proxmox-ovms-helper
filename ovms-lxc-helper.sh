@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # exists so commands run through pct exec do not print setlocale warnings.
 export LC_ALL=C.UTF-8
 
-readonly HELPER_VERSION="1.4.0"
+readonly HELPER_VERSION="1.4.1"
 readonly OVMS_VERSION="2026.4.0"
 readonly OVMS_ARCHIVE="ovms_ubuntu24_${OVMS_VERSION}_python_on.tar.gz"
 # Official digest for this exact Ubuntu 24.04 Python-enabled release asset.
@@ -1179,8 +1179,8 @@ TEMPLATE_STORAGE="$(choose_storage 'Ubuntu template' vztmpl local "$MIN_TEMPLATE
 
 msg_info "Refreshing Proxmox template catalog"
 pveam update
-TEMPLATE="$(pveam available --section system | awk 'NF >= 2 && $2 ~ /^ubuntu-24\.04-standard_/ { print $2 }' | sort -V | tail -n1)"
-[[ -n "$TEMPLATE" ]] || die "Could not find an Ubuntu 24.04 LXC template."
+TEMPLATE="$(pveam available --section system | awk 'NF >= 2 && $2 ~ /^ubuntu-24\.04-standard_.*_amd64\.tar\.(zst|gz|xz)$/ { print $2 }' | sort -V | tail -n1)"
+[[ -n "$TEMPLATE" ]] || die "Could not find an Ubuntu 24.04 amd64 LXC template."
 TEMPLATE_VOL="${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}"
 TEMPLATE_PATH="$(pvesm path "$TEMPLATE_VOL" 2>/dev/null || true)"
 TEMPLATE_PRESENT=0
