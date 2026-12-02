@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- The Ubuntu 24.04 LXC template is now matched only by `_amd64.tar.(zst|gz|xz)`. The Proxmox catalog has started listing arm64 templates next to amd64 ones (seen for Debian 13), and `sort -V` could have picked an arm64 Ubuntu template once one appears, creating an arm64 container on an amd64 host. The error message now says the helper is looking for an amd64 template.
+
 ## 1.4.0
 
 Fixes from a repository audit and a read-only check of a live v1.2.0 container.
