@@ -57,7 +57,7 @@ readonly ICON_OK="${TAB}✔️${TAB}" ICON_ERR="${TAB}✖️${TAB}" ICON_WARN="$
 readonly ICON_WAIT="${TAB}⏳${TAB}" ICON_ID="${TAB}🆔${TAB}" ICON_OS="${TAB}🖥️${TAB}" ICON_TYPE="${TAB}📦${TAB}"
 readonly ICON_DISK="${TAB}💾${TAB}" ICON_CPU="${TAB}🧠${TAB}" ICON_RAM="${TAB}🛠️${TAB}" ICON_HOST="${TAB}🏠${TAB}"
 readonly ICON_BRIDGE="${TAB}🌉${TAB}" ICON_NET="${TAB}📡${TAB}" ICON_GW="${TAB}🌐${TAB}" ICON_VLAN="${TAB}🏷️${TAB}"
-readonly ICON_STORAGE="${TAB}🗄️${TAB}" ICON_GPU="${TAB}🎮${TAB}" ICON_MODEL="${TAB}🤖${TAB}" ICON_ARGS="${TAB}🧩${TAB}"
+readonly ICON_GPU="${TAB}🎮${TAB}" ICON_MODEL="${TAB}🤖${TAB}" ICON_ARGS="${TAB}🧩${TAB}"
 readonly ICON_GO="${TAB}🚀${TAB}" ICON_INFO="${TAB}💡${TAB}" ICON_KEY="${TAB}🔑${TAB}" ICON_SETTINGS="${TAB}⚙️${TAB}"
 readonly BACKTITLE="OVMS Proxmox Helper"
 
