@@ -13,14 +13,14 @@ The created guest is an unprivileged Ubuntu 24.04 LXC with `nesting=1,keyctl=1` 
 
 **SSH:** the helper does not enable or disable SSH. The Proxmox Ubuntu template already runs `sshd`, with root login limited to SSH keys. If you do not use SSH, disable it inside the container with `systemctl disable --now ssh.socket ssh.service`.
 
-OVMS 2026.4.0 is installed as a native service under `/opt/ovms`. The installer verifies the pinned OVMS archive checksum before installing it. The model, `OpenVINO/Qwen3-VL-4B-Instruct-int4-ov`, uses about 3.1 GB. It is downloaded from Hugging Face during installation by a separate `ovms --pull` step, before the service first starts. The download shows progress, retries, and resumes if interrupted. To fetch it again, run `ovms-helper pull` inside the container. The Intel GPU runtime comes from the `ppa:kobuk-team/intel-graphics` PPA, which is not version-pinned. The installed versions are recorded in `/etc/ovms/runtime-versions.txt`.
+OVMS 2026.5.0 is installed as a native service under `/opt/ovms`. The installer verifies the pinned OVMS archive checksum before installing it. The model, `OpenVINO/Qwen3-VL-4B-Instruct-int4-ov`, uses about 3.1 GB. It is downloaded from Hugging Face during installation by a separate `ovms --pull` step, before the service first starts. The download shows progress, retries, and resumes if interrupted. To fetch it again, run `ovms-helper pull` inside the container. The Intel GPU runtime comes from the `ppa:kobuk-team/intel-graphics` PPA, which is not version-pinned. The installed versions are recorded in `/etc/ovms/runtime-versions.txt`.
 
 ## Install
 
 Review the script, then run it on the Proxmox VE host. Use a release tag so the script you reviewed is the one you run:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.4.1/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
+curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.5.0/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
 less /root/ovms-lxc-helper.sh
 bash /root/ovms-lxc-helper.sh
 ```
@@ -54,6 +54,17 @@ Containers installed with helper v1.2.x or earlier have CPU-fallback logic in `o
 1. Run `--check <CTID>` and note the "Extra OVMS arguments" line. Decide whether each one is still needed; an `--allowed_media_domains` host may be stale.
 2. Run `--repair <CTID>`. In the "Extra OVMS arguments" prompt, keep, edit, or clear the detected flags.
 3. Run `--check <CTID>` again. It should report the current helper version and no CPU-fallback logic.
+
+## Changing the model
+
+New installs serve `OpenVINO/Qwen3-VL-4B-Instruct-int4-ov` as `qwen3-vl-4b`. To use another OpenVINO vision model, set both values in `/etc/ovms/ovms.env` inside the container, for example:
+
+```bash
+OVMS_MODEL_ID=OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
+OVMS_MODEL_NAME=qwen3-vl-8b
+```
+
+Then run `--repair <CTID>` from the host. It downloads the model if needed, rewrites the service for it, and runs the health check. `--repair` and `--check` read the model from this file, so a repair keeps your choice. Clients such as Home Assistant and Frigate must use the new model name.
 
 ## Extra OVMS arguments
 
