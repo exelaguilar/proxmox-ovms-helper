@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.5.1
+
+Fixes from a review of 1.5.0.
+
+- The service now reads `OVMS_MODEL_ID`/`OVMS_MODEL_NAME` from `ovms.env` at every start, instead of having them written into `ExecStart` by `--repair`. Before, editing the file and running `ovms-helper pull` downloaded the new model but restarted the old one, and `update` then failed its health check against the new name.
+- The start check (`ovms-validate-device`) also validates the model values. It refuses extra OVMS arguments that the helper manages or that could load another model or graph behind `--target_device GPU` (`--model_path`, `--config_path`). `--repair` refuses them before taking its snapshot.
+- The host side no longer runs the container's `ovms.env` as a shell script. `--check` and `--repair` read it as text. They accept only assignments that systemd and Bash (which the container's pull and health-check scripts use) read the same way:
+  - optional indentation
+  - `KEY=value` with no spaces around `=`
+  - a plain, double-quoted or single-quoted value
+
+  A line that names a model or argument key in any other form stops the repair before its snapshot. Examples: `export OVMS_MODEL_ID=...`, `OVMS_MODEL_NAME = x`, or a Windows line ending. A file in which any value spans several lines, or a line ends in a `\` continuation, also stops the repair, because text inside such a value could look like a model setting. Before, such a line read as "unset" and the repair fell back to the 4B. Scripts inside the container still source the file as container root, which only matters if someone untrusted can write to it.
+- The start check refuses `OVMS_EXTRA_ARGS` that contain quotes, backslashes, tabs or line breaks. systemd removes quoting when it splits the value, so the start check only allows characters where the arguments it checks are exactly the ones OVMS receives. `--check` validates the container ID and confirms it is running before reading anything, and reports the configured model. If the file can't be read, `--repair` stops instead of falling back to the 4B defaults.
+- `ovms-warmup` polls for the model every 0.5 s (was 5 s). It retries the text and image requests separately, so one failing no longer skips the other. One 30-minute budget now covers waiting for the model and every retry. A wall-clock alarm ends the warm-up when the budget runs out, even in the middle of a slow response, so it can't hold up startup longer than that.
+- OVMS's port is open during the warm-up. A client that sends a request after the model loads but before the warm-up's first request can still get the bad first result. A slow or failing warm-up request makes that window longer. 1.5.0's changelog overstated the protection.
+- `--repair` also backs up `/etc/ovms/render.gid` and `/etc/ovms/runtime-versions.txt`.
+- The Proxmox `--dev` feature check no longer risks a false failure from SIGPIPE under `pipefail`.
+- Docs: clients use the served model name from `ovms.env` (4B is only the default). Added how to free the previous model's disk space.
+
 ## 1.5.0
 
 - OVMS 2026.5.0 (was 2026.4.0). From 2026.5, OVMS ships one Ubuntu 24.04 package (`ovms_ubuntu24.tar.gz`) instead of separate `python_on`/`python_off` archives. It still includes `lib/python`, so the service layout is unchanged. The archive's SHA256 is pinned as before.

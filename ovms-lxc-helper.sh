@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # exists so commands run through pct exec do not print setlocale warnings.
 export LC_ALL=C.UTF-8
 
-readonly HELPER_VERSION="1.5.0"
+readonly HELPER_VERSION="1.5.1"
 readonly OVMS_VERSION="2026.5.0"
 # From 2026.5 there is one package per OS; Python support (lib/python) is in it.
 readonly OVMS_ARCHIVE="ovms_ubuntu24.tar.gz"
@@ -30,6 +30,10 @@ readonly MIN_TEMPLATE_STORAGE_FREE_GB=2
 readonly EXTRA_ARGS_RE='^[A-Za-z0-9_.,:/=@+ -]*$'
 # OVMS arguments the helper owns; anything else in ExecStart is a local extra.
 readonly MANAGED_FLAGS=" --source_model --model_repository_path --model_name --rest_port --task --pipeline_type --target_device "
+# Flags refused in OVMS_EXTRA_ARGS: the managed ones plus anything that could
+# load a different model or graph (and so a non-GPU device) behind the
+# helper's back. Keep in sync with ovms-validate-device in the container.
+readonly FORBIDDEN_EXTRA_FLAGS="${MANAGED_FLAGS}--model_path --config_path "
 
 ACTION="install"
 TARGET_CT=""
@@ -258,9 +262,10 @@ ensure_lxc_features() {
 # local fixes such as --allowed_media_domains. Prefers ovms.env (v1.4.0+);
 # falls back to parsing ExecStart from older hand-edited units.
 detect_extra_args() {
-  local ct="$1" from_env exec_line token skip_next=0
+  local ct="$1" text from_env exec_line token skip_next=0
   local -a tokens=() extras=()
-  from_env="$(pct exec "$ct" -- bash -c 'if [[ -r /etc/ovms/ovms.env ]] && grep -q "^OVMS_EXTRA_ARGS=" /etc/ovms/ovms.env; then . /etc/ovms/ovms.env; printf "set:%s" "${OVMS_EXTRA_ARGS:-}"; fi' 2>/dev/null || true)"
+  text="$(ct_env_text "$ct")" || return 1
+  from_env="$(env_get OVMS_EXTRA_ARGS <<<"$text")" || return 1
   if [[ "$from_env" == set:* ]]; then
     printf '%s' "${from_env#set:}"
     return 0
@@ -278,14 +283,63 @@ detect_extra_args() {
   printf '%s' "${extras[*]}"
 }
 
+# Reads the CT's /etc/ovms/ovms.env as plain text; it is never sourced or run
+# on the host side. A missing file reads as empty. Any other failure (CT not
+# running, pct error) returns non-zero so callers don't mistake it for "unset".
+ct_env_text() {
+  pct exec "$1" -- sh -c '[ ! -e /etc/ovms/ovms.env ] || cat /etc/ovms/ovms.env' 2>/dev/null
+}
+
+# Prints "set:<value>" for KEY from env text on stdin, or nothing when KEY is
+# absent. The file is read by systemd (EnvironmentFile) and sourced by Bash in
+# the container's pull and health-check scripts, so only assignments both read
+# the same way are accepted: optional indentation, KEY=value with no spaces
+# around "=", and a value that is plain, "double-quoted" (no " $ ` \ inside),
+# or 'single-quoted'. Comments (#) are skipped and the last assignment wins.
+# Returns 2 when any other non-comment line mentions KEY (for example
+# "export KEY=...", "KEY = value", or a Windows line ending), so a value the
+# two readers would see differently is never mistaken for "unset". Also
+# returns 2 when any line in the file leaves a quote open or ends in a "\"
+# continuation: a value spanning lines could contain text that looks like an
+# assignment, so the file is only read when every line stands on its own.
+env_get() {
+  awk -v k="$1" '
+    # 1 if the line ends inside a quote or with an unquoted trailing backslash.
+    function open_ended(s,   i, c, q, n) {
+      q = ""; n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q == "\047") { if (c == "\047") q = ""; continue }
+        if (c == "\\") { if (i == n) return 1; i++; continue }
+        if (q == "\"") { if (c == "\"") q = ""; continue }
+        if (c == "\"" || c == "\047") q = c
+        else if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) break
+      }
+      return q != ""
+    }
+    { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+    line == "" || line ~ /^#/ { next }
+    open_ended(line) { bad = 1; next }
+    index(line, k "=") == 1 {
+      v = substr(line, length(k) + 2)
+      if (v ~ /^[A-Za-z0-9_.,:\/=@+-]*$/) { f = 1; next }
+      if (v ~ /^"[^"$`\\]*"$/ || v ~ /^\047[^\047]*\047$/) { v = substr(v, 2, length(v) - 2); f = 1; next }
+    }
+    index(line, k) > 0 { bad = 1 }
+    END { if (bad) exit 2; if (f) print "set:" v }'
+}
+
 # Reads OVMS_MODEL_ID/OVMS_MODEL_NAME from the container's ovms.env so repair
-# and check keep a model chosen after install. Falls back to the defaults when
-# they are missing; refuses values that are not a plain Hugging Face repo/name.
+# and check keep a model chosen after install. Falls back to the defaults only
+# when the file is readable and both are missing or empty; returns 1 when the
+# file can't be read, only one is set, or a value is not a plain repo/name.
 detect_model() {
-  local ct="$1" found id name
-  found="$(pct exec "$ct" -- bash -c 'if [[ -r /etc/ovms/ovms.env ]]; then . /etc/ovms/ovms.env; printf "%s\n%s\n" "${OVMS_MODEL_ID:-}" "${OVMS_MODEL_NAME:-}"; fi' 2>/dev/null || true)"
-  id="$(sed -n 1p <<<"$found")"
-  name="$(sed -n 2p <<<"$found")"
+  local ct="$1" text id name
+  text="$(ct_env_text "$ct")" || return 1
+  id="$(env_get OVMS_MODEL_ID <<<"$text")" || return 1
+  id="${id#set:}"
+  name="$(env_get OVMS_MODEL_NAME <<<"$text")" || return 1
+  name="${name#set:}"
   if [[ -z "$id" && -z "$name" ]]; then
     OVMS_MODEL_ID="$DEFAULT_MODEL_ID"
     OVMS_MODEL_NAME="$DEFAULT_MODEL_NAME"
@@ -467,6 +521,7 @@ getent hosts archive.ubuntu.com >/dev/null 2>&1 || { echo "No working DNS/networ
 
 # Keep a copy of every file this run replaces, so local edits are recoverable.
 for managed in /etc/systemd/system/ovms.service /etc/ovms/ovms.env /etc/ovms/proxmox-helper-managed \
+  /etc/ovms/render.gid /etc/ovms/runtime-versions.txt \
   /usr/local/bin/ovms-helper /usr/local/sbin/ovms-healthcheck /usr/local/sbin/ovms-validate-device /usr/local/sbin/ovms-pull-model /usr/local/sbin/ovms-warmup \
   /usr/bin/update /etc/profile.d/00-ovms-details.sh /etc/systemd/system/container-getty@1.service.d/override.conf; do
   if [[ -e "$managed" ]]; then
@@ -577,6 +632,26 @@ if [[ ! "$device" =~ ^GPU(\.[0-9]+)?$ ]]; then
   echo "OVMS_TARGET_DEVICE='${device}' is not allowed; this install is GPU-only (GPU or GPU.<n>). Fix /etc/ovms/ovms.env." >&2
   exit 1
 fi
+if [[ ! "${OVMS_MODEL_ID-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ || ! "${OVMS_MODEL_NAME-}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "OVMS_MODEL_ID='${OVMS_MODEL_ID-}' / OVMS_MODEL_NAME='${OVMS_MODEL_NAME-}' must be an org/repo and a plain name. Fix /etc/ovms/ovms.env." >&2
+  exit 1
+fi
+# systemd splits $OVMS_EXTRA_ARGS itself (and removes quoting), so only allow
+# characters whose split is unambiguous: no quotes, backslashes, tabs or line
+# breaks. Then the tokens checked below are exactly the ones OVMS receives.
+if [[ ! "${OVMS_EXTRA_ARGS-}" =~ ^[A-Za-z0-9_.,:/=@+\ -]*$ ]]; then
+  echo "OVMS_EXTRA_ARGS may only contain letters, digits, spaces and _.,:/=@+- (no quotes, backslashes or line breaks). Fix /etc/ovms/ovms.env." >&2
+  exit 1
+fi
+# Model/config paths could load another graph (and device) behind --target_device.
+read -r -a extra <<<"${OVMS_EXTRA_ARGS-}"
+for arg in "${extra[@]}"; do
+  case "${arg%%=*}" in
+    --source_model|--model_repository_path|--model_name|--rest_port|--task|--pipeline_type|--target_device|--model_path|--config_path)
+      echo "OVMS_EXTRA_ARGS may not contain ${arg%%=*}; the helper manages the model, device and port. Fix /etc/ovms/ovms.env." >&2
+      exit 1 ;;
+  esac
+done
 EOF
 chmod 0755 /usr/local/sbin/ovms-validate-device
 
@@ -585,9 +660,26 @@ cat >/usr/local/sbin/ovms-warmup <<'EOF'
 # Runs from ovms.service (ExecStartPost). On OVMS 2026.5.0 with an Intel GPU,
 # the first request after start comes back wrong, and prefix caching then
 # reuses that result for later requests that start with the same text. One
-# throwaway text request and one image request absorb it before any client
-# connects. Never fails the service: every error just ends the warm-up.
-import base64, json, os, struct, sys, time, urllib.request, zlib
+# throwaway text request and one image request absorb it. OVMS's port is open
+# while this runs, so a client that sends a request after the model loads but
+# before the warm-up's first request can still get the bad result; polling
+# fast keeps that window short. One 30-minute budget covers waiting for the
+# model and all retries, so this never holds up startup longer than that.
+# Never fails the service: errors are retried, then the warm-up just ends.
+import base64, json, os, signal, struct, sys, time, urllib.request, zlib
+
+BUDGET = 1800
+
+
+def out_of_time(signum, frame):
+    # Hard stop: socket timeouts bound each blocking call, not a slow response
+    # that keeps sending bytes, so the wall clock is enforced here instead.
+    print("ovms-warmup: 30-minute limit reached; stopping.", file=sys.stderr, flush=True)
+    os._exit(0)
+
+
+signal.signal(signal.SIGALRM, out_of_time)
+signal.alarm(BUDGET)
 
 API = "http://127.0.0.1:8000/v3"
 MODEL = os.environ.get("OVMS_MODEL_NAME", "qwen3-vl-4b")
@@ -608,30 +700,45 @@ def red_png():
                             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")).decode()
 
 
-deadline = time.time() + 1800
-while time.time() < deadline:
+deadline = time.monotonic() + BUDGET
+
+
+def remaining():
+    return deadline - time.monotonic()
+
+
+while remaining() > 0:
     try:
-        if any(m.get("id") == MODEL for m in call("/models").get("data", [])):
+        if any(m.get("id") == MODEL for m in call("/models", timeout=2).get("data", [])):
             break
     except Exception:
         pass
-    time.sleep(5)
+    time.sleep(0.5)
 else:
     print("ovms-warmup: model not listed after 30 minutes; skipped.", file=sys.stderr)
     sys.exit(0)
 
-requests = [
-    [{"role": "user", "content": "Warm-up request. Reply with OK."}],
-    [{"role": "user", "content": [{"type": "text", "text": "Warm-up request. Name the color."},
-                                  {"type": "image_url", "image_url": {"url": "data:image/png;base64," + red_png()}}]}],
-]
-for messages in requests:
-    try:
-        call("/chat/completions", {"model": MODEL, "messages": messages, "max_tokens": 4, "temperature": 0}, timeout=180)
-    except Exception as exc:
-        print(f"ovms-warmup: request failed: {exc}", file=sys.stderr)
-        sys.exit(0)
-print("ovms-warmup: sent warm-up text and image requests.")
+requests = {
+    "text": [{"role": "user", "content": "Warm-up request. Reply with OK."}],
+    "image": [{"role": "user", "content": [{"type": "text", "text": "Warm-up request. Name the color."},
+                                           {"type": "image_url", "image_url": {"url": "data:image/png;base64," + red_png()}}]}],
+}
+done = []
+for kind, messages in requests.items():
+    # Text and image are tried separately, so a failed text request still
+    # leaves the image path warmed (and the other way round).
+    for attempt in range(1, 4):
+        if remaining() < 5:
+            break
+        try:
+            call("/chat/completions", {"model": MODEL, "messages": messages, "max_tokens": 4, "temperature": 0},
+                 timeout=min(120, remaining()))
+            done.append(kind)
+            break
+        except Exception as exc:
+            print(f"ovms-warmup: {kind} request attempt {attempt} failed: {exc}", file=sys.stderr)
+            time.sleep(min(2, max(0, remaining())))
+print("ovms-warmup: warmed " + (", ".join(done) or "nothing") + ".")
 EOF
 chmod 0755 /usr/local/sbin/ovms-warmup
 
@@ -884,7 +991,10 @@ Environment=PATH=/opt/ovms/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 Environment=PYTHONPATH=/opt/ovms/lib/python
 EnvironmentFile=/etc/ovms/ovms.env
 ExecStartPre=/usr/local/sbin/ovms-validate-device
-ExecStart=/opt/ovms/bin/ovms --source_model ${OVMS_MODEL_ID} --model_repository_path /var/lib/ovms/models --model_name ${OVMS_MODEL_NAME} --rest_port 8000 --task text_generation --pipeline_type VLM --target_device \${OVMS_TARGET_DEVICE} \$OVMS_EXTRA_ARGS
+# The model comes from ovms.env at every start, so "ovms-helper pull", "update"
+# and a plain restart always serve the model that the file (and the health
+# check) names. ovms-validate-device checks the values first.
+ExecStart=/opt/ovms/bin/ovms --source_model \${OVMS_MODEL_ID} --model_repository_path /var/lib/ovms/models --model_name \${OVMS_MODEL_NAME} --rest_port 8000 --task text_generation --pipeline_type VLM --target_device \${OVMS_TARGET_DEVICE} \$OVMS_EXTRA_ARGS
 # Absorbs the bad first request of OVMS 2026.5.0 on GPU; "-" keeps a failed warm-up from failing the unit.
 ExecStartPost=-/usr/local/sbin/ovms-warmup
 Restart=on-failure
@@ -986,11 +1096,13 @@ check_report() {
 
 run_check() {
   local ct="$1" value pid render_gid mapped_gid node slot snapshots
-  detect_model "$ct" || check_report warn "/etc/ovms/ovms.env has an unexpected OVMS_MODEL_ID/OVMS_MODEL_NAME."
   validate_ctid_format "$ct"
   [[ -f "/etc/pve/lxc/${ct}.conf" ]] || die "LXC ${ct} does not exist on this node."
   ct_running "$ct" || die "LXC ${ct} is not running; nothing to inspect."
   msg_info "Read-only check of CT ${ct} ($(ct_config_value "$ct" hostname)); nothing will be changed."
+  if detect_model "$ct"; then check_report ok "Configured model: ${OVMS_MODEL_ID} (served as ${OVMS_MODEL_NAME})."
+  else check_report warn "/etc/ovms/ovms.env could not be read or has an unexpected OVMS_MODEL_ID/OVMS_MODEL_NAME."
+  fi
 
   value="$(ct_marker_version "$ct")"
   if [[ -z "$value" ]]; then check_report warn "No helper marker (/etc/ovms/proxmox-helper-managed)."
@@ -1004,7 +1116,8 @@ run_check() {
     check_report ok "No CPU-fallback logic in the in-container scripts."
   fi
 
-  value="$(pct exec "$ct" -- bash -c '. /etc/ovms/ovms.env 2>/dev/null; printf "%s" "${OVMS_TARGET_DEVICE-}"' 2>/dev/null || true)"
+  value="$( { ct_env_text "$ct" || true; } | env_get OVMS_TARGET_DEVICE || true)"
+  value="${value#set:}"
   if [[ "$value" =~ ^GPU(\.[0-9]+)?$ ]]; then check_report ok "Configured device: ${value}."
   else check_report warn "Configured device is '${value:-<empty>}', not GPU."
   fi
@@ -1113,7 +1226,10 @@ ssh_check
 header_info
 host_gpu_check
 
-if [[ "$ACTION" != update ]] && ! pct help set 2>&1 | grep -Eq -- '--dev|dev\[n\]'; then
+# Capture the help text first: with pipefail, "grep -q" closing the pipe early
+# could make pct exit with SIGPIPE and misreport a supported version.
+PCT_SET_HELP="$(pct help set 2>&1 || true)"
+if [[ "$ACTION" != update ]] && ! grep -Eq -- '--dev|dev\[n\]' <<<"$PCT_SET_HELP"; then
   die "This Proxmox version does not advertise pct --dev[n] device mapping. Upgrade Proxmox VE before using this installer."
 fi
 
@@ -1141,8 +1257,8 @@ fi
 if [[ "$ACTION" == repair ]]; then
   CTID="$TARGET_CT"
   validate_existing_ct "$CTID" repair
-  detect_model "$CTID" || die "CT ${CTID} has an unexpected OVMS_MODEL_ID/OVMS_MODEL_NAME in /etc/ovms/ovms.env (expected org/repo and a plain name). Fix it by hand, then retry; nothing was changed."
-  OVMS_EXTRA_ARGS="$(detect_extra_args "$CTID")"
+  detect_model "$CTID" || die "Could not read a valid OVMS_MODEL_ID/OVMS_MODEL_NAME from /etc/ovms/ovms.env in CT ${CTID} (set both or neither; expected org/repo and a plain name). Fix it by hand, then retry; nothing was changed."
+  OVMS_EXTRA_ARGS="$(detect_extra_args "$CTID")" || die "Could not read OVMS_EXTRA_ARGS from /etc/ovms/ovms.env in CT ${CTID} (it must be a plain KEY=value line). Fix it by hand, then retry; nothing was changed."
   [[ "$OVMS_EXTRA_ARGS" =~ $EXTRA_ARGS_RE ]] || die "CT ${CTID} has extra OVMS arguments with unexpected characters ('${OVMS_EXTRA_ARGS}'). Move them to OVMS_EXTRA_ARGS in /etc/ovms/ovms.env by hand, then retry."
   # Detected flags may be stale (for example an old --allowed_media_domains
   # host), so let the operator keep, edit, or clear them explicitly.
@@ -1155,6 +1271,11 @@ if [[ "$ACTION" == repair ]]; then
     read -r -a EDITED_PARTS <<<"$EDITED_ARGS"
     OVMS_EXTRA_ARGS="${EDITED_PARTS[*]}"
   fi
+  read -r -a EXTRA_PARTS <<<"$OVMS_EXTRA_ARGS"
+  for part in "${EXTRA_PARTS[@]}"; do
+    [[ "$part" == --* && "$FORBIDDEN_EXTRA_FLAGS" == *" ${part%%=*} "* ]] \
+      && die "Extra OVMS argument '${part%%=*}' is not allowed: the helper manages the model, device and port, and model/config paths could load a non-GPU graph. Remove it from OVMS_EXTRA_ARGS; nothing was changed."
+  done
   REPAIR_NOTE=""
   if [[ "$REPAIR_ADOPT" == 1 ]]; then
     REPAIR_NOTE=$'\n\nThis CT has no helper ownership marker. You are explicitly adopting it as the OVMS helper container.'
