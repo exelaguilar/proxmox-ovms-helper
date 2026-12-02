@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # exists so commands run through pct exec do not print setlocale warnings.
 export LC_ALL=C.UTF-8
 
-readonly HELPER_VERSION="1.5.1"
+readonly HELPER_VERSION="1.6.0"
 readonly OVMS_VERSION="2026.5.0"
 # From 2026.5 there is one package per OS; Python support (lib/python) is in it.
 readonly OVMS_ARCHIVE="ovms_ubuntu24.tar.gz"
@@ -48,15 +48,101 @@ CHECK_PROBLEMS=0
 # Output and error handling
 # ---------------------------------------------------------------------------
 
+# Colors and icons in the Community Scripts style. Icon names carry an ICON_
+# prefix so they never clash with settings such as GATEWAY or BRIDGE.
+readonly YW=$'\033[33m' YWB=$'\033[93m' BL=$'\033[36m' RD=$'\033[01;31m'
+readonly GN=$'\033[1;92m' DGN=$'\033[32m' BGN=$'\033[4;92m' BOLD=$'\033[1m' CL=$'\033[m'
+readonly BFR=$'\r\033[K' TAB="  "
+readonly ICON_OK="${TAB}✔️${TAB}" ICON_ERR="${TAB}✖️${TAB}" ICON_WARN="${TAB}💡${TAB}" ICON_NOTE="${TAB}🔹${TAB}"
+readonly ICON_WAIT="${TAB}⏳${TAB}" ICON_ID="${TAB}🆔${TAB}" ICON_OS="${TAB}🖥️${TAB}" ICON_TYPE="${TAB}📦${TAB}"
+readonly ICON_DISK="${TAB}💾${TAB}" ICON_CPU="${TAB}🧠${TAB}" ICON_RAM="${TAB}🛠️${TAB}" ICON_HOST="${TAB}🏠${TAB}"
+readonly ICON_BRIDGE="${TAB}🌉${TAB}" ICON_NET="${TAB}📡${TAB}" ICON_GW="${TAB}🌐${TAB}" ICON_VLAN="${TAB}🏷️${TAB}"
+readonly ICON_GPU="${TAB}🎮${TAB}" ICON_MODEL="${TAB}🤖${TAB}" ICON_ARGS="${TAB}🧩${TAB}"
+readonly ICON_GO="${TAB}🚀${TAB}" ICON_INFO="${TAB}💡${TAB}" ICON_KEY="${TAB}🔑${TAB}" ICON_SETTINGS="${TAB}⚙️${TAB}"
+readonly BACKTITLE="OVMS Proxmox Helper"
+
+# Like the Community Scripts $STD: command output goes to a log file and a
+# spinner shows progress. VERBOSE=yes prints everything instead.
+VERBOSE="${VERBOSE:-no}"
+LOG_FILE="/tmp/ovms-helper-$(date +%Y%m%d-%H%M%S).log"
+SPINNER_PID=""
+
 header_info() {
-  printf '\033[1;36m\n  OpenVINO Model Server LXC\n  Personal Proxmox VE Helper v%s · Ubuntu 24.04 · Native install\033[0m\n\n' "$HELPER_VERSION"
+  [[ -t 1 ]] && clear
+  printf '%s' "$BL"
+  cat <<'BANNER'
+   ____ _    ____  ________
+  / __ \ |  / /  |/  / ___/
+ / / / / | / / /|_/ /\__ \
+/ /_/ /| |/ / /  / /___/ /
+\____/ |___/_/  /_//____/
+BANNER
+  printf '%s\n%sOpenVINO Model Server LXC · Personal Proxmox VE Helper v%s · Ubuntu 24.04 · Intel GPU%s\n\n' \
+    "$CL" "$DGN" "$HELPER_VERSION" "$CL"
 }
 
-msg_info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
-msg_ok() { printf '\033[1;32m[OK]\033[0m %s\n' "$*"; }
-msg_warn() { printf '\033[1;33m[WARN]\033[0m %s\n' "$*" >&2; }
-msg_error() { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; }
+spinner_stop() {
+  if [[ -n "$SPINNER_PID" ]]; then
+    kill "$SPINNER_PID" 2>/dev/null || true
+    wait "$SPINNER_PID" 2>/dev/null || true
+    SPINNER_PID=""
+    printf '%s' "$BFR" >&2
+  fi
+}
+
+# Starts a step. msg_ok or msg_error replaces the line when the step ends.
+msg_info() {
+  local text="$*"
+  spinner_stop
+  if [[ -t 2 && "$VERBOSE" != yes ]] && (( BASH_SUBSHELL == 0 )); then
+    (
+      trap - ERR
+      frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+      i=0
+      while :; do
+        printf '%s %s %s%s%s' "$BFR" "${frames:i++%10:1}" "$YW" "$text" "$CL" >&2
+        sleep 0.1
+      done
+    ) &
+    SPINNER_PID=$!
+  else
+    printf '%s%s%s%s\n' "$ICON_WAIT" "$YW" "$text" "$CL" >&2
+  fi
+}
+msg_ok() { spinner_stop; printf '%s%s%s%s%s\n' "$BFR" "$ICON_OK" "$GN" "$*" "$CL"; }
+msg_note() { spinner_stop; printf '%s%s\n' "$ICON_NOTE" "$*"; }
+msg_warn() { spinner_stop; printf '%s%s%s%s\n' "$ICON_WARN" "$YWB" "$*" "$CL" >&2; }
+msg_error() { spinner_stop; printf '%s%s%s%s%s\n' "$BFR" "$ICON_ERR" "$RD" "$*" "$CL" >&2; }
 die() { msg_error "$*"; print_ct_context; exit 1; }
+
+# Prints one "icon  Label: value" settings line.
+setting_line() { printf '%s%s%s: %s%s%s\n' "$1" "$BOLD$DGN" "$2" "$BGN" "$3" "$CL"; }
+
+# Runs a command with its output in $LOG_FILE (unless VERBOSE=yes). On
+# failure the end of the log is shown, so errors are never hidden.
+run_quiet() {
+  local rc=0
+  if [[ "$VERBOSE" == yes ]]; then
+    spinner_stop
+    "$@"
+    return
+  fi
+  "$@" >>"$LOG_FILE" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    msg_error "'$1 ${2:-}' failed (exit ${rc}). Last lines of ${LOG_FILE}:"
+    tail -n 25 "$LOG_FILE" >&2
+  fi
+  return "$rc"
+}
+
+# whiptail draws over the terminal, so any running spinner stops first.
+whiptail() { spinner_stop; command whiptail "$@"; }
+
+exit_script() {
+  spinner_stop
+  printf '%s%sUser exited script%s\n' "$ICON_ERR" "$RD" "$CL"
+  exit 0
+}
 
 usage() {
   cat >&2 <<EOF
@@ -64,6 +150,8 @@ Usage: $0                  Create a new OVMS LXC (interactive)
        $0 --repair CTID    Reinstall OVMS into an existing helper LXC, keeping local OVMS arguments
        $0 --update CTID    Snapshot the LXC, then run its in-container update and GPU health check
        $0 --check CTID     Read-only report of the LXC's OVMS/GPU state (changes nothing)
+
+Command output goes to a log in /tmp. Run with VERBOSE=yes to see it live.
 EOF
   exit 2
 }
@@ -87,10 +175,12 @@ on_error() {
   local status="$1" line="$2"
   trap - ERR
   msg_error "Stopped at line ${line} (exit ${status})."
+  [[ -s "$LOG_FILE" ]] && msg_error "Full output of this run: ${LOG_FILE}"
   print_ct_context
   exit "$status"
 }
 trap 'on_error "$?" "$LINENO"' ERR
+trap 'spinner_stop' EXIT
 
 # ---------------------------------------------------------------------------
 # Host checks
@@ -128,7 +218,7 @@ host_gpu_check() {
     driver=""
     if [[ -L "$pci_dir/driver" ]]; then driver="$(basename "$(readlink -f "$pci_dir/driver")")"; fi
     found=1
-    msg_info "Intel display device ${vendor}:${device}; host driver: ${driver:-unbound}; kernel: ${kernel}"
+    msg_ok "Intel GPU ${vendor#0x}:${device#0x} (host driver: ${driver:-unbound}, kernel ${kernel})"
     if [[ "$device" == 0x7d51 ]] && dpkg --compare-versions "$kernel" lt 6.9; then
       msg_warn "Intel PCI ID 8086:7d51 may need newer host i915 support. The LXC uses the Proxmox host kernel; GPU inference will be tested before success is reported."
     fi
@@ -159,7 +249,7 @@ find_intel_render_node() {
 
 ssh_check() {
   if [[ -n "${SSH_CLIENT:-}" ]]; then
-    if ! whiptail --backtitle "OVMS Proxmox Helper" --defaultno --title "SSH SESSION DETECTED" \
+    if ! whiptail --backtitle "$BACKTITLE" --defaultno --title "SSH SESSION DETECTED" \
       --yesno "It is safer to run this from the Proxmox web shell. Continue over SSH?" 10 68; then
       die "Cancelled from SSH session."
     fi
@@ -354,12 +444,12 @@ take_snapshot() {
   local ct="$1" reason="$2" name
   name="ovms-${reason}-$(date +%Y%m%d-%H%M%S)"
   msg_info "Creating snapshot ${name} of CT ${ct}"
-  if pct snapshot "$ct" "$name" --description "Before OVMS helper ${reason} (helper v${HELPER_VERSION})"; then
+  if run_quiet pct snapshot "$ct" "$name" --description "Before OVMS helper ${reason} (helper v${HELPER_VERSION})"; then
     SNAPSHOT_NAME="$name"
-    msg_ok "Snapshot ${name} created. Remove it later with: pct delsnapshot ${ct} ${name}"
+    msg_ok "Created snapshot ${name}"
     return 0
   fi
-  if whiptail --backtitle "OVMS Proxmox Helper" --defaultno --title "SNAPSHOT FAILED" \
+  if whiptail --backtitle "$BACKTITLE" --defaultno --title "SNAPSHOT FAILED" \
     --yesno "Could not snapshot CT ${ct} (its storage may not support snapshots).\n\nContinue WITHOUT a rollback point? Choose No and back it up with vzdump first if unsure." 12 74; then
     msg_warn "Continuing without a snapshot."
     return 0
@@ -414,26 +504,43 @@ storage_free_kib() {
 
 ask_default() {
   local prompt="$1" default="$2" answer
-  answer="$(whiptail --backtitle "OVMS Proxmox Helper" --title "ADVANCED SETTINGS" \
+  answer="$(whiptail --backtitle "$BACKTITLE" --title "ADVANCED SETTINGS" \
     --inputbox "$prompt" 10 72 "$default" 3>&1 1>&2 2>&3)" || die "Advanced setup cancelled."
   printf '%s' "$answer"
 }
 
 start_script() {
-  local result=0
-  if whiptail --backtitle "OVMS Proxmox Helper" --title "SETUP MODE" \
-    --yesno "Use Default Settings?
+  local choice
+  choice="$(whiptail --backtitle "$BACKTITLE" --title "OVMS LXC OPTIONS" \
+    --ok-button "Select" --cancel-button "Exit Script" \
+    --menu "\nChoose how to create the OpenVINO Model Server container:" 14 78 2 \
+    "1" "Default Install   (8 cores, 16 GiB RAM, 48 GiB disk, DHCP on vmbr0)" \
+    "2" "Advanced Install  (resources, storage, static IP/VLAN, image domains)" \
+    3>&1 1>&2 2>&3)" || exit_script
+  case "$choice" in
+    1) MODE="default" ;;
+    2) MODE="advanced" ;;
+    *) exit_script ;;
+  esac
+  printf '%s%sUsing %s Settings%s\n' "$ICON_SETTINGS" "$BOLD$BL" "${MODE^}" "$CL"
+}
 
-Default: next free CTID, 8 cores, 16 GiB RAM, 48 GiB disk, DHCP on vmbr0.
-Advanced: edit CT resources, network (static IP/VLAN), storage, and allowed image URL domains." \
-    --no-button "Advanced" 12 78; then
-    MODE="default"
-  else
-    result=$?
-    (( result == 1 )) || die "Setup mode selection cancelled."
-    MODE="advanced"
-  fi
-  msg_info "Using ${MODE^} Settings"
+# Lists the chosen settings the way Community Scripts does before creation.
+echo_settings() {
+  setting_line "$ICON_ID" "Container ID" "$NEW_CTID"
+  setting_line "$ICON_OS" "Operating System" "Ubuntu 24.04"
+  setting_line "$ICON_TYPE" "Container Type" "Unprivileged"
+  setting_line "$ICON_DISK" "Disk Size" "${ROOTFS_GB} GiB on ${ROOT_STORAGE}"
+  setting_line "$ICON_CPU" "CPU Cores" "$CORES"
+  setting_line "$ICON_RAM" "RAM Size" "${MEMORY} MiB (+${SWAP} MiB swap)"
+  setting_line "$ICON_HOST" "Hostname" "$CT_HOSTNAME"
+  setting_line "$ICON_BRIDGE" "Bridge" "$BRIDGE"
+  setting_line "$ICON_NET" "IPv4" "$NET_IP"
+  [[ -z "$GATEWAY" ]] || setting_line "$ICON_GW" "Gateway" "$GATEWAY"
+  [[ -z "$VLAN" ]] || setting_line "$ICON_VLAN" "VLAN Tag" "$VLAN"
+  setting_line "$ICON_GPU" "GPU" "$GPU_NODE"
+  setting_line "$ICON_MODEL" "Model" "${OVMS_MODEL_ID} (served as ${OVMS_MODEL_NAME})"
+  [[ -z "$OVMS_EXTRA_ARGS" ]] || setting_line "$ICON_ARGS" "Extra OVMS Arguments" "$OVMS_EXTRA_ARGS"
 }
 
 choose_storage() {
@@ -460,13 +567,13 @@ choose_storage() {
     selected="${usable[0]}"
   fi
   if [[ "$MODE" == advanced ]]; then
-    selected="$(whiptail --backtitle "OVMS Proxmox Helper" --title "STORAGE" \
+    selected="$(whiptail --backtitle "$BACKTITLE" --title "STORAGE" \
       --menu "$label storage" 16 72 8 "${menu[@]}" 3>&1 1>&2 2>&3)" || die "Storage selection cancelled."
   fi
   printf '%s\n' "${usable[@]}" | grep -Fxq "$selected" || die "Storage '$selected' does not meet the active/free-space requirements for '$content'."
   free_kib="$(storage_free_kib "$selected" "$content")" || die "Could not read free space for storage '$selected'."
   free_gib=$((free_kib / 1024 / 1024))
-  msg_info "$label storage: $selected (${free_gib} GiB free)" >&2
+  msg_ok "$label storage: $selected (${free_gib} GiB free)" >&2
   printf '%s' "$selected"
 }
 
@@ -488,8 +595,8 @@ install_ovms() {
   root_free_kib="$(pct exec "$target_ct" -- df -Pk / | awk 'NR == 2 { print $4 }')"
   [[ "$root_free_kib" =~ ^[0-9]+$ ]] || die "Could not determine free root-disk space inside CT ${target_ct}."
   (( root_free_kib >= 8 * 1024 * 1024 )) || die "CT ${target_ct} needs at least 8 GiB free before installing OVMS and downloading the model; it currently has $((root_free_kib / 1024 / 1024)) GiB. Increase its root disk or free space, then retry."
-  msg_info "Installing Intel GPU userspace runtime and native OVMS ${OVMS_VERSION} in CT ${target_ct}"
-  pct exec "$target_ct" -- env \
+  msg_info "Installing Intel GPU runtime and OVMS ${OVMS_VERSION}"
+  run_quiet pct exec "$target_ct" -- env \
     HELPER_VERSION="$HELPER_VERSION" \
     CTID="$target_ct" \
     OVMS_VERSION="$OVMS_VERSION" \
@@ -1019,6 +1126,7 @@ systemctl restart container-getty@1.service
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 IN_CONTAINER
+  msg_ok "Installed Intel GPU runtime and OVMS ${OVMS_VERSION}"
 
   render_gid="$(pct exec "$target_ct" -- cat /etc/ovms/render.gid | tr -d '[:space:]')"
   [[ "$render_gid" =~ ^[0-9]+$ ]] || die "Could not determine the LXC render-group GID for CT ${target_ct}."
@@ -1030,27 +1138,35 @@ IN_CONTAINER
   [[ "$current" == "$desired" ]] || needs_restart=1
   features_need_change "$target_ct" && needs_restart=1
   if (( needs_restart )); then
+    msg_info "Mapping ${GPU_NODE} to the container's render group (GID ${render_gid})"
     if ct_running "$target_ct"; then
       pct shutdown "$target_ct" --timeout 60 >/dev/null 2>&1 || true
-      if ct_running "$target_ct"; then pct stop "$target_ct"; fi
+      if ct_running "$target_ct"; then run_quiet pct stop "$target_ct"; fi
     fi
     ensure_lxc_features "$target_ct"
-    msg_info "Mapping ${GPU_NODE} as ${slot} to the LXC render group (GID ${render_gid})"
-    pct set "$target_ct" "--${slot}" "$desired"
-    pct start "$target_ct"
+    run_quiet pct set "$target_ct" "--${slot}" "$desired"
+    run_quiet pct start "$target_ct"
     wait_for_ct "$target_ct" || die "CT ${target_ct} did not restart after applying its render-group mapping."
+    msg_ok "Mapped ${GPU_NODE} as ${slot} (render group GID ${render_gid})"
   else
-    msg_ok "GPU mapping (${slot}) and LXC features already correct; no container restart needed"
+    msg_ok "GPU mapping (${slot}) and LXC features already correct; no restart needed"
   fi
 
+  msg_info "Checking that the ovms user can see the Intel GPU"
   pct exec "$target_ct" -- runuser -u ovms -- bash -c 'clinfo -l 2>&1 | grep -qi Intel' \
     || die "The ovms user in CT ${target_ct} cannot see the Intel GPU through clinfo. Check ${GPU_NODE} and the render group; no CPU fallback will be configured."
-  msg_info "Checking/downloading model ${OVMS_MODEL_ID} (several GB on first install; resumable)"
-  pct exec "$target_ct" -- /usr/local/sbin/ovms-pull-model
+  msg_ok "Intel GPU visible to the ovms user"
+  msg_info "Downloading model ${OVMS_MODEL_NAME} (several GB on first install; resumable)"
+  run_quiet pct exec "$target_ct" -- /usr/local/sbin/ovms-pull-model
+  msg_ok "Model ${OVMS_MODEL_ID} is ready"
+  msg_info "Starting OVMS and warming up the model"
   pct exec "$target_ct" -- systemctl enable ovms.service >/dev/null 2>&1
   pct exec "$target_ct" -- systemctl reset-failed ovms.service >/dev/null 2>&1 || true
-  pct exec "$target_ct" -- systemctl restart ovms.service
-  pct exec "$target_ct" -- /usr/local/sbin/ovms-healthcheck
+  run_quiet pct exec "$target_ct" -- systemctl restart ovms.service
+  msg_ok "Started OVMS"
+  msg_info "Testing text and image inference on the GPU"
+  run_quiet pct exec "$target_ct" -- /usr/local/sbin/ovms-healthcheck
+  msg_ok "Text and image inference passed on the Intel GPU"
 }
 
 update_notes_version() {
@@ -1064,21 +1180,24 @@ update_notes_version() {
 
 print_install_summary() {
   local target_ct="$1" ct_hostname="$2" root_password="${3:-}" ct_ip
+  local done_text="setup has been successfully initialized!"
+  [[ "$ACTION" == repair ]] && done_text="repair completed successfully!"
   ct_ip="$(pct exec "$target_ct" -- hostname -I 2>/dev/null | awk '{ print $1 }' || true)"
-  msg_ok "Text and image inference checks passed on the Intel GPU."
-  printf '\nContainer: %s (%s); render device: %s\n' "$target_ct" "$ct_hostname" "$GPU_NODE"
-  printf 'OpenAI-compatible endpoint: http://%s:8000/v1\n' "${ct_ip:-<CT-IP>}"
-  printf 'Model name for clients: %s\n' "$OVMS_MODEL_NAME"
-  [[ -z "$OVMS_EXTRA_ARGS" ]] || printf 'Extra OVMS arguments (in /etc/ovms/ovms.env): %s\n' "$OVMS_EXTRA_ARGS"
-  printf 'Status: pct exec %s -- systemctl status ovms\n' "$target_ct"
-  printf 'Logs: pct exec %s -- journalctl -u ovms -f\n' "$target_ct"
-  printf 'Read-only check from the host: bash %s --check %s\n' "$0" "$target_ct"
-  printf 'Update with a snapshot first: bash %s --update %s\n' "$0" "$target_ct"
-  printf 'Service helper: pct exec %s -- ovms-helper {status|restart|logs|healthcheck|update|pull}\n' "$target_ct"
-  printf 'Console autologin: enabled on LXC tty1. SSH is left as the Ubuntu template ships it (root key-only).\n'
-  printf 'The API has no authentication configured; keep it on your trusted LAN or firewall it to Home Assistant.\n'
-  [[ -z "$SNAPSHOT_NAME" ]] || printf 'Rollback point: pct rollback %s %s (delete when satisfied: pct delsnapshot %s %s)\n' "$target_ct" "$SNAPSHOT_NAME" "$target_ct" "$SNAPSHOT_NAME"
-  [[ -z "$root_password" ]] || printf 'Root console password: %s\n' "$root_password"
+  msg_ok "Completed successfully!"
+  printf '\n%s%sOVMS %s%s\n' "$ICON_GO" "$GN" "$done_text" "$CL"
+  printf '%s%sAccess the OpenAI-compatible API at:%s\n' "$ICON_INFO" "$YW" "$CL"
+  printf '%s%shttp://%s:8000/v1%s\n' "$ICON_GW" "$BGN" "${ct_ip:-<CT-IP>}" "$CL"
+  setting_line "$ICON_MODEL" "Model name for clients" "$OVMS_MODEL_NAME"
+  setting_line "$ICON_ID" "Container" "${target_ct} (${ct_hostname}), GPU ${GPU_NODE}"
+  [[ -z "$OVMS_EXTRA_ARGS" ]] || setting_line "$ICON_ARGS" "Extra OVMS arguments" "$OVMS_EXTRA_ARGS"
+  [[ -z "$root_password" ]] || setting_line "$ICON_KEY" "Root console password" "$root_password"
+  printf '\n%sUseful commands (on this host):%s\n' "$BOLD" "$CL"
+  printf '  bash %s --check %s      read-only health report\n' "$0" "$target_ct"
+  printf '  bash %s --update %s     snapshot, then update Ubuntu + GPU runtime\n' "$0" "$target_ct"
+  printf '  pct exec %s -- ovms-helper {status|restart|logs|healthcheck|update|pull}\n' "$target_ct"
+  [[ -z "$SNAPSHOT_NAME" ]] || printf '  pct rollback %s %s   (undo; delete it when satisfied: pct delsnapshot %s %s)\n' "$target_ct" "$SNAPSHOT_NAME" "$target_ct" "$SNAPSHOT_NAME"
+  printf '\n%sThe API has no authentication. Keep it on a trusted LAN or firewall it to Home Assistant.%s\n' "$YW" "$CL"
+  printf '%sConsole autologin is on (LXC tty1). SSH is as the Ubuntu template ships it (root key-only).%s\n' "$DGN" "$CL"
 }
 
 # ---------------------------------------------------------------------------
@@ -1089,7 +1208,7 @@ check_report() {
   local level="$1"; shift
   case "$level" in
     ok) msg_ok "$*" ;;
-    info) msg_info "$*" ;;
+    info) msg_note "$*" ;;
     *) msg_warn "$*"; CHECK_PROBLEMS=$((CHECK_PROBLEMS + 1)) ;;
   esac
 }
@@ -1099,7 +1218,7 @@ run_check() {
   validate_ctid_format "$ct"
   [[ -f "/etc/pve/lxc/${ct}.conf" ]] || die "LXC ${ct} does not exist on this node."
   ct_running "$ct" || die "LXC ${ct} is not running; nothing to inspect."
-  msg_info "Read-only check of CT ${ct} ($(ct_config_value "$ct" hostname)); nothing will be changed."
+  msg_note "Read-only check of CT ${ct} ($(ct_config_value "$ct" hostname)); nothing will be changed."
   if detect_model "$ct"; then check_report ok "Configured model: ${OVMS_MODEL_ID} (served as ${OVMS_MODEL_NAME})."
   else check_report warn "/etc/ovms/ovms.env could not be read or has an unexpected OVMS_MODEL_ID/OVMS_MODEL_NAME."
   fi
@@ -1239,18 +1358,19 @@ if [[ "$ACTION" == update ]]; then
   if ct_has_cpu_fallback_scripts "$CTID"; then
     die "CT ${CTID} still has the old CPU-fallback scripts (helper v$(ct_marker_version "$CTID")). Their update could switch OVMS to CPU. Run --repair ${CTID} first; nothing was changed."
   fi
-  if ! whiptail --backtitle "OVMS Proxmox Helper" --title "UPDATE CONTAINER" \
+  if ! whiptail --backtitle "$BACKTITLE" --title "UPDATE CONTAINER" \
+    --yes-button "Update" --no-button "Cancel" \
     --yesno "Snapshot CT ${CTID} (${EXISTING_HOSTNAME}), then run its in-container update?
 
 The update upgrades Ubuntu and the Intel GPU runtime, restarts OVMS, and runs the GPU-only health check. OVMS itself stays at the installed version. If the health check fails, the snapshot is your rollback point." 14 78; then
-    msg_info "Update cancelled; no changes were made."
-    exit 0
+    exit_script
   fi
   take_snapshot "$CTID" update
   CT_TOUCHED=1
-  pct exec "$CTID" -- /usr/local/bin/ovms-helper update
-  msg_ok "Update completed and the GPU health check passed."
-  [[ -z "$SNAPSHOT_NAME" ]] || msg_info "When satisfied, remove the snapshot: pct delsnapshot ${CTID} ${SNAPSHOT_NAME}"
+  msg_info "Updating Ubuntu and the Intel GPU runtime, then testing inference"
+  run_quiet pct exec "$CTID" -- /usr/local/bin/ovms-helper update
+  msg_ok "Updated CT ${CTID}; text and image inference passed on the Intel GPU"
+  [[ -z "$SNAPSHOT_NAME" ]] || msg_note "When satisfied, remove the snapshot: pct delsnapshot ${CTID} ${SNAPSHOT_NAME}"
   exit 0
 fi
 
@@ -1264,7 +1384,7 @@ if [[ "$ACTION" == repair ]]; then
   # host), so let the operator keep, edit, or clear them explicitly.
   # The leading space stops whiptail from parsing "--flag" as its own option.
   if [[ -n "$OVMS_EXTRA_ARGS" ]]; then
-    EDITED_ARGS="$(whiptail --backtitle "OVMS Proxmox Helper" --title "EXTRA OVMS ARGUMENTS" \
+    EDITED_ARGS="$(whiptail --backtitle "$BACKTITLE" --title "EXTRA OVMS ARGUMENTS" \
       --inputbox "These OVMS arguments were found in CT ${CTID} and are not managed by the helper. Keep, edit, or clear them (blank = none). Check that any allowed_media_domains host is still the right one." \
       12 80 " ${OVMS_EXTRA_ARGS}" 3>&1 1>&2 2>&3)" || die "Repair cancelled; no changes were made."
     [[ "$EDITED_ARGS" =~ $EXTRA_ARGS_RE ]] || die "Extra OVMS arguments contain unexpected characters; nothing was changed."
@@ -1280,7 +1400,8 @@ if [[ "$ACTION" == repair ]]; then
   if [[ "$REPAIR_ADOPT" == 1 ]]; then
     REPAIR_NOTE=$'\n\nThis CT has no helper ownership marker. You are explicitly adopting it as the OVMS helper container.'
   fi
-  if ! whiptail --backtitle "OVMS Proxmox Helper" --title "REPAIR EXISTING CONTAINER" \
+  if ! whiptail --backtitle "$BACKTITLE" --title "REPAIR EXISTING CONTAINER" \
+    --yes-button "Repair" --no-button "Cancel" --scrolltext \
     --yesno "Reinstall OVMS ${OVMS_VERSION} and the helper scripts inside CT ${CTID} (${EXISTING_HOSTNAME})?
 
 - A snapshot is taken first (you can roll back).
@@ -1292,21 +1413,19 @@ if [[ "$ACTION" == repair ]]; then
 - OVMS is unavailable while it reinstalls and reloads the model.
 
 No new container will be created.${REPAIR_NOTE}" 22 80; then
-    msg_info "Repair cancelled; no changes were made."
-    exit 0
+    exit_script
   fi
   take_snapshot "$CTID" repair
   CT_TOUCHED=1
   install_ovms "$CTID"
   update_notes_version "$CTID"
-  msg_ok "Repair completed; GPU text and image inference was validated."
   print_install_summary "$CTID" "$(ct_config_value "$CTID" hostname)"
   exit 0
 fi
 
 # Fresh install
 GPU_NODE="$(find_intel_render_node)" || die "No Intel /dev/dri/renderD* node was found on the host. No changes made."
-msg_info "Intel render node: ${GPU_NODE}"
+msg_ok "Intel render node: ${GPU_NODE}"
 start_script
 
 AUTO_ID="$(available_id)"
@@ -1383,46 +1502,49 @@ fi
 ROOT_STORAGE="$(choose_storage 'Container root disk' rootdir local-lvm "$((ROOTFS_GB + MIN_ROOT_STORAGE_FREE_GB))")"
 TEMPLATE_STORAGE="$(choose_storage 'Ubuntu template' vztmpl local "$MIN_TEMPLATE_STORAGE_FREE_GB")"
 
-msg_info "Refreshing Proxmox template catalog"
-pveam update
+msg_info "Refreshing the Proxmox template catalog"
+run_quiet pveam update
 TEMPLATE="$(pveam available --section system | awk 'NF >= 2 && $2 ~ /^ubuntu-24\.04-standard_.*_amd64\.tar\.(zst|gz|xz)$/ { print $2 }' | sort -V | tail -n1)"
 [[ -n "$TEMPLATE" ]] || die "Could not find an Ubuntu 24.04 amd64 LXC template."
 TEMPLATE_VOL="${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}"
 TEMPLATE_PATH="$(pvesm path "$TEMPLATE_VOL" 2>/dev/null || true)"
 TEMPLATE_PRESENT=0
 if [[ -n "$TEMPLATE_PATH" && -f "$TEMPLATE_PATH" ]]; then TEMPLATE_PRESENT=1; fi
+msg_ok "Found template ${TEMPLATE}"
+
+echo_settings
 
 PLAN="Create a NEW container with these settings?
 
-CTID: ${NEW_CTID}
-Hostname: ${CT_HOSTNAME}
-CPU: ${CORES} cores    RAM: ${MEMORY} MiB    Swap: ${SWAP} MiB
+CTID ${NEW_CTID} (${CT_HOSTNAME}) · ${CORES} cores · ${MEMORY} MiB RAM · ${SWAP} MiB swap
 Root disk: ${ROOTFS_GB} GiB on ${ROOT_STORAGE}
 Network: ${NET0}
 GPU render node: ${GPU_NODE}
 Extra OVMS arguments: ${OVMS_EXTRA_ARGS:-none}
 
 Template: ${TEMPLATE} ($([[ "$TEMPLATE_PRESENT" == 1 ]] && printf 'already cached' || printf 'will download to %s' "$TEMPLATE_STORAGE"))
-OVMS model: ${OVMS_MODEL_NAME} (~3.1 GB, downloaded during install)
-Validation: GPU-only text and image inference; install stops on failure and does not switch to CPU.
+Model: ${OVMS_MODEL_NAME} (several GB, downloaded during install)
+Validation: GPU-only text and image inference; setup stops on failure and never switches to CPU.
 
-No container is created and no template is downloaded until you confirm. Existing guests are not modified."
-if ! whiptail --backtitle "OVMS Proxmox Helper" --title "CONFIRM INSTALLATION" --yesno "$PLAN" 24 80; then
-  msg_info "Cancelled; no container was created."
-  exit 0
+Nothing is created or downloaded until you confirm. Existing guests are not modified."
+if ! whiptail --backtitle "$BACKTITLE" --title "CONFIRM SETTINGS" \
+  --yes-button "Create LXC" --no-button "Cancel" --scrolltext --yesno "$PLAN" 22 80; then
+  exit_script
 fi
+printf '%s%sCreating an OVMS LXC using the above %s settings%s\n' "$ICON_GO" "$BOLD$BL" "$MODE" "$CL"
 
 if (( TEMPLATE_PRESENT == 0 )); then
-  msg_info "Downloading Ubuntu template ${TEMPLATE} to ${TEMPLATE_STORAGE}"
-  pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
+  msg_info "Downloading Ubuntu template ${TEMPLATE}"
+  run_quiet pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
   TEMPLATE_PATH="$(pvesm path "$TEMPLATE_VOL" 2>/dev/null || true)"
   [[ -n "$TEMPLATE_PATH" && -f "$TEMPLATE_PATH" ]] || die "Template download completed but the archive is missing from ${TEMPLATE_STORAGE}."
+  msg_ok "Downloaded Ubuntu template to ${TEMPLATE_STORAGE}"
 fi
 
 ROOT_PASSWORD="$(openssl rand -hex 20)"
 
-msg_info "Creating CT ${NEW_CTID}; existing containers and VMs are not modified"
-pct create "$NEW_CTID" "$TEMPLATE_VOL" \
+msg_info "Creating LXC container ${NEW_CTID}"
+run_quiet pct create "$NEW_CTID" "$TEMPLATE_VOL" \
   --description "OpenVINO Model Server; personal helper v${HELPER_VERSION}; model ${OVMS_MODEL_NAME}" \
   --features nesting=1,keyctl=1 \
   --ostype ubuntu \
@@ -1437,13 +1559,14 @@ pct create "$NEW_CTID" "$TEMPLATE_VOL" \
 CTID="$NEW_CTID"
 CT_TOUCHED=1
 
-msg_ok "Container ${CTID} created; Intel render device will be mapped to its service group during setup"
-pct start "$CTID"
+msg_ok "Created LXC container ${CTID}"
 
-msg_info "Waiting for Ubuntu container to boot"
+msg_info "Starting LXC container"
+run_quiet pct start "$CTID"
 wait_for_ct "$CTID" || die "CT ${CTID} did not become ready."
 # Set the password over stdin so it never appears in the host process list.
 printf 'root:%s\n' "$ROOT_PASSWORD" | pct exec "$CTID" -- chpasswd
+msg_ok "Started LXC container"
 
 install_ovms "$CTID"
 
