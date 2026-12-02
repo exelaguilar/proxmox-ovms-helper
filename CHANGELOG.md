@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- OVMS 2026.5.0 (was 2026.4.0). From 2026.5, OVMS ships one Ubuntu 24.04 package (`ovms_ubuntu24.tar.gz`) instead of separate `python_on`/`python_off` archives. It still includes `lib/python`, so the service layout is unchanged. The archive's SHA256 is pinned as before.
+- Why: on 2026.4.0, Gemma 4 vision models returned garbled text on an Intel Arc iGPU (Core Ultra 9 285H; E4B and 26B-A4B). On 2026.5.0, Gemma 4 E4B answers normally.
+- New `ovms-warmup`, run by `ovms.service` right after start (`ExecStartPost`, never fails the unit). On 2026.5.0 with an Intel GPU, the first request after OVMS starts comes back wrong. Prefix caching then reuses that bad result for later requests that start with the same text, so a repeated prompt (a Frigate or Home Assistant prompt, or the health check's) could stay wrong until the cache moved on. The warm-up sends one text and one image request once the model is listed, so clients never get the first request. Before this, `--repair` failed its health check on 2026.5.0. With it, the check passes. Seen on Qwen3-VL-4B; Qwen3-VL-8B also gave a wrong first answer.
+- The model is now a setting. `--repair` and `--check` use `OVMS_MODEL_ID`/`OVMS_MODEL_NAME` from the container's `/etc/ovms/ovms.env` instead of resetting to Qwen3-VL-4B. New installs still default to Qwen3-VL-4B. See "Changing the model" in INSTALL.md.
+- Existing containers: download this release and run `--repair <CTID>`, which takes a snapshot first. The previous OVMS tree stays in `/opt/ovms.prev`.
+
 ## 1.4.1
 
 - The Ubuntu 24.04 LXC template is now matched only by `_amd64.tar.(zst|gz|xz)`. The Proxmox catalog has started listing arm64 templates next to amd64 ones (seen for Debian 13), and `sort -V` could have picked an arm64 Ubuntu template once one appears, creating an arm64 container on an amd64 host. The error message now says the helper is looking for an amd64 template.

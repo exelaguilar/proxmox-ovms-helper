@@ -8,7 +8,7 @@ This personal helper installs [OpenVINO Model Server (OVMS)](https://github.com/
 
 ## What it sets up
 
-- An unprivileged Ubuntu 24.04 LXC with OVMS 2026.4.0 installed as a native systemd service.
+- An unprivileged Ubuntu 24.04 LXC with OVMS 2026.5.0 installed as a native systemd service.
 - Intel GPU render-device mapping from the Proxmox host (the Intel `renderD*` node is detected, not assumed).
 - `OpenVINO/Qwen3-VL-4B-Instruct-int4-ov`, exposed as `qwen3-vl-4b` over an OpenAI-compatible API.
 - **GPU only.** The service refuses to start with any device other than `GPU`, and the health check confirms the running server was started on the GPU. Nothing switches to CPU.
@@ -31,7 +31,7 @@ flowchart LR
 Run on the Proxmox VE host as root. Inspect the script before executing it. Download a tagged release rather than `main` so you know exactly which version you reviewed:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.4.1/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
+curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.5.0/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
 less /root/ovms-lxc-helper.sh
 bash /root/ovms-lxc-helper.sh
 ```

@@ -6,13 +6,20 @@ set -Eeuo pipefail
 # exists so commands run through pct exec do not print setlocale warnings.
 export LC_ALL=C.UTF-8
 
-readonly HELPER_VERSION="1.4.1"
-readonly OVMS_VERSION="2026.4.0"
-readonly OVMS_ARCHIVE="ovms_ubuntu24_${OVMS_VERSION}_python_on.tar.gz"
-# Official digest for this exact Ubuntu 24.04 Python-enabled release asset.
-readonly OVMS_SHA256="4a142a7a7409d91299f115562c587b342c74f3b6749b588ac8e40c8f977dcbf8"
-readonly OVMS_MODEL_ID="OpenVINO/Qwen3-VL-4B-Instruct-int4-ov"
-readonly OVMS_MODEL_NAME="qwen3-vl-4b"
+readonly HELPER_VERSION="1.5.0"
+readonly OVMS_VERSION="2026.5.0"
+# From 2026.5 there is one package per OS; Python support (lib/python) is in it.
+readonly OVMS_ARCHIVE="ovms_ubuntu24.tar.gz"
+# Official digest for this exact Ubuntu 24.04 release asset (v2026.5.0).
+readonly OVMS_SHA256="7205187d4335b633061a26ba2d96963ca35b99aa3abceec0da07c759adc4f36b"
+# Model for new installs. --repair and --check use the model already set in the
+# container's /etc/ovms/ovms.env instead, so a changed model survives a repair.
+readonly DEFAULT_MODEL_ID="OpenVINO/Qwen3-VL-4B-Instruct-int4-ov"
+readonly DEFAULT_MODEL_NAME="qwen3-vl-4b"
+readonly MODEL_ID_RE='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+readonly MODEL_NAME_RE='^[A-Za-z0-9._-]+$'
+OVMS_MODEL_ID="$DEFAULT_MODEL_ID"
+OVMS_MODEL_NAME="$DEFAULT_MODEL_NAME"
 readonly OVMS_RELEASE_URL="https://github.com/openvinotoolkit/model_server/releases/download/v${OVMS_VERSION}/${OVMS_ARCHIVE}"
 readonly DEFAULT_ROOTFS_GB=48
 readonly MIN_ROOTFS_GB=32
@@ -271,6 +278,24 @@ detect_extra_args() {
   printf '%s' "${extras[*]}"
 }
 
+# Reads OVMS_MODEL_ID/OVMS_MODEL_NAME from the container's ovms.env so repair
+# and check keep a model chosen after install. Falls back to the defaults when
+# they are missing; refuses values that are not a plain Hugging Face repo/name.
+detect_model() {
+  local ct="$1" found id name
+  found="$(pct exec "$ct" -- bash -c 'if [[ -r /etc/ovms/ovms.env ]]; then . /etc/ovms/ovms.env; printf "%s\n%s\n" "${OVMS_MODEL_ID:-}" "${OVMS_MODEL_NAME:-}"; fi' 2>/dev/null || true)"
+  id="$(sed -n 1p <<<"$found")"
+  name="$(sed -n 2p <<<"$found")"
+  if [[ -z "$id" && -z "$name" ]]; then
+    OVMS_MODEL_ID="$DEFAULT_MODEL_ID"
+    OVMS_MODEL_NAME="$DEFAULT_MODEL_NAME"
+    return 0
+  fi
+  [[ "$id" =~ $MODEL_ID_RE && "$name" =~ $MODEL_NAME_RE ]] || return 1
+  OVMS_MODEL_ID="$id"
+  OVMS_MODEL_NAME="$name"
+}
+
 take_snapshot() {
   local ct="$1" reason="$2" name
   name="ovms-${reason}-$(date +%Y%m%d-%H%M%S)"
@@ -442,7 +467,7 @@ getent hosts archive.ubuntu.com >/dev/null 2>&1 || { echo "No working DNS/networ
 
 # Keep a copy of every file this run replaces, so local edits are recoverable.
 for managed in /etc/systemd/system/ovms.service /etc/ovms/ovms.env /etc/ovms/proxmox-helper-managed \
-  /usr/local/bin/ovms-helper /usr/local/sbin/ovms-healthcheck /usr/local/sbin/ovms-validate-device /usr/local/sbin/ovms-pull-model \
+  /usr/local/bin/ovms-helper /usr/local/sbin/ovms-healthcheck /usr/local/sbin/ovms-validate-device /usr/local/sbin/ovms-pull-model /usr/local/sbin/ovms-warmup \
   /usr/bin/update /etc/profile.d/00-ovms-details.sh /etc/systemd/system/container-getty@1.service.d/override.conf; do
   if [[ -e "$managed" ]]; then
     mkdir -p "$BACKUP_DIR"
@@ -554,6 +579,61 @@ if [[ ! "$device" =~ ^GPU(\.[0-9]+)?$ ]]; then
 fi
 EOF
 chmod 0755 /usr/local/sbin/ovms-validate-device
+
+cat >/usr/local/sbin/ovms-warmup <<'EOF'
+#!/usr/bin/env python3
+# Runs from ovms.service (ExecStartPost). On OVMS 2026.5.0 with an Intel GPU,
+# the first request after start comes back wrong, and prefix caching then
+# reuses that result for later requests that start with the same text. One
+# throwaway text request and one image request absorb it before any client
+# connects. Never fails the service: every error just ends the warm-up.
+import base64, json, os, struct, sys, time, urllib.request, zlib
+
+API = "http://127.0.0.1:8000/v3"
+MODEL = os.environ.get("OVMS_MODEL_NAME", "qwen3-vl-4b")
+
+
+def call(path, body=None, timeout=5):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(API + path, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def red_png():
+    w = h = 32
+    raw = b"".join(b"\x00" + b"\xff\x00\x00\xff" * w for _ in range(h))
+    chunk = lambda k, d: struct.pack("!I", len(d)) + k + d + struct.pack("!I", zlib.crc32(k + d) & 0xFFFFFFFF)
+    return base64.b64encode(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!2I5B", w, h, 8, 6, 0, 0, 0))
+                            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")).decode()
+
+
+deadline = time.time() + 1800
+while time.time() < deadline:
+    try:
+        if any(m.get("id") == MODEL for m in call("/models").get("data", [])):
+            break
+    except Exception:
+        pass
+    time.sleep(5)
+else:
+    print("ovms-warmup: model not listed after 30 minutes; skipped.", file=sys.stderr)
+    sys.exit(0)
+
+requests = [
+    [{"role": "user", "content": "Warm-up request. Reply with OK."}],
+    [{"role": "user", "content": [{"type": "text", "text": "Warm-up request. Name the color."},
+                                  {"type": "image_url", "image_url": {"url": "data:image/png;base64," + red_png()}}]}],
+]
+for messages in requests:
+    try:
+        call("/chat/completions", {"model": MODEL, "messages": messages, "max_tokens": 4, "temperature": 0}, timeout=180)
+    except Exception as exc:
+        print(f"ovms-warmup: request failed: {exc}", file=sys.stderr)
+        sys.exit(0)
+print("ovms-warmup: sent warm-up text and image requests.")
+EOF
+chmod 0755 /usr/local/sbin/ovms-warmup
 
 # Match the Community Scripts console convenience. This is only LXC tty1
 # autologin; SSH comes from the Ubuntu template and is not changed here.
@@ -805,6 +885,8 @@ Environment=PYTHONPATH=/opt/ovms/lib/python
 EnvironmentFile=/etc/ovms/ovms.env
 ExecStartPre=/usr/local/sbin/ovms-validate-device
 ExecStart=/opt/ovms/bin/ovms --source_model ${OVMS_MODEL_ID} --model_repository_path /var/lib/ovms/models --model_name ${OVMS_MODEL_NAME} --rest_port 8000 --task text_generation --pipeline_type VLM --target_device \${OVMS_TARGET_DEVICE} \$OVMS_EXTRA_ARGS
+# Absorbs the bad first request of OVMS 2026.5.0 on GPU; "-" keeps a failed warm-up from failing the unit.
+ExecStartPost=-/usr/local/sbin/ovms-warmup
 Restart=on-failure
 RestartSec=30
 TimeoutStartSec=0
@@ -853,7 +935,7 @@ IN_CONTAINER
 
   pct exec "$target_ct" -- runuser -u ovms -- bash -c 'clinfo -l 2>&1 | grep -qi Intel' \
     || die "The ovms user in CT ${target_ct} cannot see the Intel GPU through clinfo. Check ${GPU_NODE} and the render group; no CPU fallback will be configured."
-  msg_info "Checking/downloading model ${OVMS_MODEL_ID} (about 3.1 GB on first install; resumable)"
+  msg_info "Checking/downloading model ${OVMS_MODEL_ID} (several GB on first install; resumable)"
   pct exec "$target_ct" -- /usr/local/sbin/ovms-pull-model
   pct exec "$target_ct" -- systemctl enable ovms.service >/dev/null 2>&1
   pct exec "$target_ct" -- systemctl reset-failed ovms.service >/dev/null 2>&1 || true
@@ -904,6 +986,7 @@ check_report() {
 
 run_check() {
   local ct="$1" value pid render_gid mapped_gid node slot snapshots
+  detect_model "$ct" || check_report warn "/etc/ovms/ovms.env has an unexpected OVMS_MODEL_ID/OVMS_MODEL_NAME."
   validate_ctid_format "$ct"
   [[ -f "/etc/pve/lxc/${ct}.conf" ]] || die "LXC ${ct} does not exist on this node."
   ct_running "$ct" || die "LXC ${ct} is not running; nothing to inspect."
@@ -1058,6 +1141,7 @@ fi
 if [[ "$ACTION" == repair ]]; then
   CTID="$TARGET_CT"
   validate_existing_ct "$CTID" repair
+  detect_model "$CTID" || die "CT ${CTID} has an unexpected OVMS_MODEL_ID/OVMS_MODEL_NAME in /etc/ovms/ovms.env (expected org/repo and a plain name). Fix it by hand, then retry; nothing was changed."
   OVMS_EXTRA_ARGS="$(detect_extra_args "$CTID")"
   [[ "$OVMS_EXTRA_ARGS" =~ $EXTRA_ARGS_RE ]] || die "CT ${CTID} has extra OVMS arguments with unexpected characters ('${OVMS_EXTRA_ARGS}'). Move them to OVMS_EXTRA_ARGS in /etc/ovms/ovms.env by hand, then retry."
   # Detected flags may be stale (for example an old --allowed_media_domains
@@ -1080,12 +1164,13 @@ if [[ "$ACTION" == repair ]]; then
 
 - A snapshot is taken first (you can roll back).
 - Replaced files are backed up to /var/backups/ovms-helper/ in the CT.
+- Model: ${OVMS_MODEL_ID} (served as ${OVMS_MODEL_NAME}; from /etc/ovms/ovms.env)
 - Extra OVMS arguments: ${OVMS_EXTRA_ARGS:-none}
 - GPU node: ${GPU_NODE}. The CT restarts only if its mapping or features need changes.
 - The Intel GPU runtime is upgraded to the newest PPA version.
 - OVMS is unavailable while it reinstalls and reloads the model.
 
-No new container will be created.${REPAIR_NOTE}" 21 80; then
+No new container will be created.${REPAIR_NOTE}" 22 80; then
     msg_info "Repair cancelled; no changes were made."
     exit 0
   fi
