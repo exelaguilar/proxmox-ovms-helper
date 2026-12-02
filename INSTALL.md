@@ -20,7 +20,7 @@ OVMS 2026.4.0 is installed as a native service under `/opt/ovms`. The installer 
 Review the script, then run it on the Proxmox VE host. Use a release tag so the script you reviewed is the one you run:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.4.0/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
+curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.4.1/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
 less /root/ovms-lxc-helper.sh
 bash /root/ovms-lxc-helper.sh
 ```
