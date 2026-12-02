@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.0
+
+Looks and interaction now follow the Community Scripts style more closely. How OVMS is installed and checked is unchanged.
+
+- ASCII-art banner, with the helper version, OS and GPU underneath.
+- One line per step. A spinner runs while the step works, and a ✔️ line replaces it when it's done; failures show ✖️ in red and warnings 💡. Command output (apt, the OVMS download, `pct`, the health check) goes to `/tmp/ovms-helper-<time>.log`. When a step fails, the last 25 lines of that log are printed, along with the log's path. `VERBOSE=yes` shows everything live instead.
+- The first dialog is an options menu (Default Install / Advanced Install / Exit Script) instead of a yes/no question.
+- The chosen settings are listed with an icon per line before the "CONFIRM SETTINGS" dialog, whose buttons are now Create LXC and Cancel.
+- The update and repair dialogs have Update/Repair and Cancel buttons. The repair dialog scrolls, so long model IDs aren't cut off. Cancelling prints "User exited script".
+- The closing summary now leads with 🚀 and the API URL, then the model name, container, root password and the useful commands.
+- `--check` uses the same ✔️/💡 lines, plus 🔹 for information.
+
 ## 1.5.1
 
 Fixes from a review of 1.5.0.

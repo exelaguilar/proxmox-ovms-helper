@@ -20,12 +20,12 @@ OVMS 2026.5.0 is installed as a native service under `/opt/ovms`. The installer 
 Review the script, then run it on the Proxmox VE host. Use a release tag so the script you reviewed is the one you run:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.5.1/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
+curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.6.0/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
 less /root/ovms-lxc-helper.sh
 bash /root/ovms-lxc-helper.sh
 ```
 
-The script checks the host GPU, render node, Proxmox version, storage, and network, then shows an install plan for confirmation. It waits for the container's network and DNS before installing packages. It then runs text and synthetic-image inference checks on the GPU before reporting success. A failed check stops setup; the helper never switches the service to CPU. If failure occurs after creating the LXC, the guest is preserved for diagnosis. Do not blindly rerun the normal installer, as that could create another container. Use `--repair` instead.
+The script checks the host GPU, render node, Proxmox version, storage, and network, then shows an options menu (Default Install or Advanced Install), lists the chosen settings, and asks you to confirm them. Progress is shown as one line per step with a spinner; command output goes to a log in `/tmp/ovms-helper-<time>.log`, and the end of that log is printed if a step fails. Run `VERBOSE=yes bash /root/ovms-lxc-helper.sh` to see all output live. It waits for the container's network and DNS before installing packages. It then runs text and synthetic-image inference checks on the GPU before reporting success. A failed check stops setup; the helper never switches the service to CPU. If failure occurs after creating the LXC, the guest is preserved for diagnosis. Do not blindly rerun the normal installer, as that could create another container. Use `--repair` instead.
 
 The root console password is generated randomly, set over stdin (it never appears in the host process list), and printed once at the end.
 
