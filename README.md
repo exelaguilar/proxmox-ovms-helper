@@ -31,7 +31,7 @@ flowchart LR
 Run on the Proxmox VE host as root. Inspect the script before executing it. Download a tagged release rather than `main` so you know exactly which version you reviewed:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.5.0/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
+curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.5.1/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
 less /root/ovms-lxc-helper.sh
 bash /root/ovms-lxc-helper.sh
 ```
@@ -50,7 +50,7 @@ Other modes, all run on the Proxmox host:
 
 ## Home Assistant
 
-Use LLM Vision's **Custom OpenAI** provider and select it in the relevant action or blueprint. The endpoint is `http://<CT-IP>:8000/v1/chat/completions` for integrations that request a full endpoint, or `http://<CT-IP>:8000/v1` when the integration requests a base URL. The model name is `qwen3-vl-4b`; `openai` can be used as a dummy API key when required by the client.
+Use LLM Vision's **Custom OpenAI** provider and select it in the relevant action or blueprint. The endpoint is `http://<CT-IP>:8000/v1/chat/completions` for integrations that request a full endpoint, or `http://<CT-IP>:8000/v1` when the integration requests a base URL. The model name is the `OVMS_MODEL_NAME` in the container's `/etc/ovms/ovms.env` (`qwen3-vl-4b` by default); `openai` can be used as a dummy API key when required by the client.
 
 If Home Assistant sends image **URLs** rather than inline base64 images, OVMS must be allowed to fetch from that host with `--allowed_media_domains`. Set it in Advanced Setup, or later in `/etc/ovms/ovms.env` (see [INSTALL.md](INSTALL.md#extra-ovms-arguments)).
 

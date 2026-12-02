@@ -20,7 +20,7 @@ OVMS 2026.5.0 is installed as a native service under `/opt/ovms`. The installer 
 Review the script, then run it on the Proxmox VE host. Use a release tag so the script you reviewed is the one you run:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.5.0/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
+curl -fL https://raw.githubusercontent.com/exelaguilar/proxmox-ovms-helper/v1.5.1/ovms-lxc-helper.sh -o /root/ovms-lxc-helper.sh
 less /root/ovms-lxc-helper.sh
 bash /root/ovms-lxc-helper.sh
 ```
@@ -64,7 +64,9 @@ OVMS_MODEL_ID=OpenVINO/Qwen3-VL-8B-Instruct-int4-ov
 OVMS_MODEL_NAME=qwen3-vl-8b
 ```
 
-Then run `--repair <CTID>` from the host. It downloads the model if needed, rewrites the service for it, and runs the health check. `--repair` and `--check` read the model from this file, so a repair keeps your choice. Clients such as Home Assistant and Frigate must use the new model name.
+Then run `--repair <CTID>` from the host. It takes a snapshot, downloads the model if needed, and runs the health check. The service reads the model from this file at every start, and `--repair` and `--check` read it too, so a repair keeps your choice. Inside the container, `ovms-helper pull` followed by `ovms-helper healthcheck` also switches models, but without a snapshot. Clients such as Home Assistant and Frigate must use the new model name.
+
+The previous model's files stay in `/var/lib/ovms/models/<org>/<repo>`. Once the new model works, delete that directory to get the space back; `--check` shows free disk space.
 
 ## Extra OVMS arguments
 
@@ -78,11 +80,11 @@ OVMS_EXTRA_ARGS="--allowed_media_domains <home-assistant-host>"
 
 `--repair` detects this value, including unmanaged flags in a hand-edited `ExecStart` from older versions. It then shows them in an editable prompt so you can keep, change, or clear them before anything is changed. Whatever you confirm is stored in `OVMS_EXTRA_ARGS`.
 
-`OVMS_TARGET_DEVICE` in the same file must stay `GPU` (or `GPU.<n>`). The service's start check refuses anything else, including `CPU` and `AUTO`.
+`OVMS_TARGET_DEVICE` in the same file must stay `GPU` (or `GPU.<n>`). The service's start check refuses anything else, including `CPU` and `AUTO`. It also refuses extra arguments that the helper manages (model, device, port, task) or that could load a different model or graph: `--model_path` and `--config_path`.
 
 ## Home Assistant / LLM Vision
 
-Add a **Custom OpenAI** provider. Use the model name `qwen3-vl-4b`.
+Add a **Custom OpenAI** provider. Use the served model name, `OVMS_MODEL_NAME` in `/etc/ovms/ovms.env` (`qwen3-vl-4b` by default).
 
 - If the endpoint field's placeholder shows `/v1/chat/completions`, enter `http://<CT-IP>:8000/v1/chat/completions`.
 - If the integration asks for a base URL without `/chat/completions`, enter `http://<CT-IP>:8000/v1`.
